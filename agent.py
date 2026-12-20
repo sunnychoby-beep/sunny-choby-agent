@@ -37,6 +37,7 @@ import requests
 
 import linkedin
 import videos
+import youtube
 from card import make_card
 from carousel import make_carousel
 from journey import make_journey
@@ -50,14 +51,18 @@ IST = timezone(timedelta(hours=5, minutes=30))
 CLAUDE_TIMEOUT_SECONDS = 15 * 60
 
 # When each approved post goes live (IST, 24h clock).
-POST_TIMES = {"problem": (9, 0), "video": (13, 0), "solution": (18, 0)}
+# "youtube" comes before "video": the reel is deleted from GitHub only after both are posted.
+POST_TIMES = {"problem": (9, 0), "youtube": (13, 0), "video": (13, 0), "solution": (18, 0)}
 # Drafts are made by the first run at or after DRAFT_TIME, and not after DRAFT_LAST.
 DRAFT_TIME, DRAFT_LAST = (8, 30), (18, 0)
 LABELS = {"problem": "POST 1 - 9 AM - TRADE JOURNEY PHOTO",
+          "youtube": "YOUTUBE SHORT - 1 PM - SAME REEL",
           "video": "VIDEO - 1 PM - REEL",
           "solution": "POST 2 - 6 PM - CAROUSEL"}
-SHORT = {"problem": "Post 1 (Trade journey photo)", "video": "Video (Reel)", "solution": "Post 2 (Carousel)"}
-TIME_TEXT = {"problem": "9:00 AM", "video": "1:00 PM", "solution": "6:00 PM"}
+SHORT = {"problem": "Post 1 (Trade journey photo)", "youtube": "YouTube Short", "video": "Video (Reel)",
+         "solution": "Post 2 (Carousel)"}
+TIME_TEXT = {"problem": "9:00 AM", "youtube": "1:00 PM", "video": "1:00 PM", "solution": "6:00 PM"}
+YT_TRIES, YT_RETRY_MINUTES = 3, 15
 MAX_CHARS = 2900  # LinkedIn allows 3000 characters per post
 
 # ---------------------------------------------------------------------------
@@ -507,6 +512,90 @@ Rules:
     return text[:2900]
 
 
+def _cut(text: str, n: int = 80) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[:n].rsplit(" ", 1)[0].rstrip(" ,.!-") + "…"
+
+
+def youtube_text_fallback(v: dict) -> dict:
+    """Title / description / tags from the reel's own words only (no Claude)."""
+    ctx = v.get("context", "").strip()
+    lines = [l.strip() for l in ctx.splitlines() if l.strip()] or [v.get("id", "").replace("_", " ")]
+    hook = next((l.split(":", 1)[1].strip() for l in lines if l.startswith("Hook:")), "")
+    spoken = next((l.split(":", 1)[1].strip() for l in lines if l.startswith("Spoken:")), "")
+    parts = [x.strip() for x in spoken.split(" / ") if x.strip()]
+    rows = [" ".join(parts[i:i + 3]) for i in range(0, min(len(parts), 15), 3)]
+    desc = "\n".join(r[0].upper() + r[1:] for r in rows)
+    title = hook or re.sub(r"^Transcript \(automatic, may have errors\): ", "", lines[0])
+    return {"title": _cut(title), "description": (desc + "\n\n" if desc else "") + "#Export #ExportBusiness #NewExporter",
+            "tags": ["export business", "export from india", "new exporter", "export tips", "Sunny Choby"]}
+
+
+def write_youtube_text(v: dict) -> dict:
+    """YouTube Short title, description and tags (Hinglish, Roman script).
+    Dexon reels reuse their approved caption (CTA + credits). Sunny Choby reels: no CTA."""
+    kind, ctx = v.get("kind", "lesson"), v.get("context", "")
+    if kind == "dexon" and ctx and not ctx.startswith("Transcript"):
+        first = next((l for l in ctx.splitlines() if l.strip()), v["id"])
+        return {"title": fix_name(_cut(first)), "description": fix_name(ctx.strip()),
+                "tags": ["export business", "export from india", "new exporter", "Dexon International", "Sunny Choby"],
+                "source": "Dexon caption"}
+    prompt = f"""Write the YouTube Shorts title, description and tags for one vertical reel on the
+channel of {PROFILE['name']} (always spelled C-H-O-B-Y), an export coach for first-time Indian exporters.
+Language: Hinglish in Roman script (no Devanagari), simple words, calm mentor voice.
+Reel type: {kind} ("lesson" = advice from a coaching session, "testimonial" = a real client
+describing his own experience).
+What the reel says (may be an automatic transcript with errors):
+---
+{ctx[:4000]}
+---
+Rules:
+- Only say what the reel says. No invented numbers, names, countries or results.
+- Never promise a guaranteed order, guaranteed profit or "ghar baithe lakhon".
+- Testimonial: make clear it is the client's own experience.
+- NO call to action: no "book a call", no link, no "comment karo", no DM offer, no selling.
+- Title: max 80 characters, a clear hook from the reel, at most one emoji, no hashtags.
+- Description: 2-5 short lines with the lesson, then a blank line and 3-5 hashtags
+  (for example #Export #ExportBusiness #NewExporter). Do not add #Shorts.
+- Tags: 6-10 short search phrases.
+Reply with ONLY JSON: {{"title": "...", "description": "...", "tags": ["..."]}}"""
+    try:
+        cmd = [find_claude(), "-p", prompt, "--output-format", "json",
+               "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit", "WebSearch", "WebFetch",
+               "--no-session-persistence"]
+        env = os.environ.copy()
+        env.pop("ANTHROPIC_API_KEY", None)
+        env.pop("CLAUDECODE", None)
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=HERE, timeout=600)
+        result = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else {}
+        text = str(result.get("result", ""))
+        data = json.loads(text[text.find("{"): text.rfind("}") + 1])
+        if proc.returncode != 0 or result.get("is_error") or not (data.get("title") and data.get("description")):
+            raise ValueError("empty")
+        data["source"] = "Claude"
+    except Exception as e:
+        log(f"YouTube text from Claude failed ({str(e)[:200]}); using the reel's own lines.")
+        data = youtube_text_fallback(v)
+        data["source"] = "reel ki apni lines"
+    title = fix_name(re.sub(r"#\w+", "", str(data["title"])).strip())[:95]
+    tags = [fix_name(str(t)).strip()[:30] for t in (data.get("tags") or []) if str(t).strip()][:10]
+    return {"title": title, "description": fix_name(str(data["description"]).strip())[:4800],
+            "tags": tags, "source": data["source"]}
+
+
+def youtube_post(v: dict) -> dict | None:
+    """The YouTube Short slot for today's reel, or None when YouTube is not set up."""
+    if not youtube.enabled():
+        return None
+    t = write_youtube_text(v)
+    brand = "Dexon (CTA)" if v.get("kind") == "dexon" else "Sunny Choby (No CTA)"
+    shown = (f"TITLE:\n{t['title']}\n\nDESCRIPTION:\n{t['description']}\n\n"
+             f"TAGS: {', '.join(t['tags'])}\n\n{brand} | text: {t['source']}")
+    return {"draft": shown, "angle": f"Same reel on YouTube: {v['id']}", "video_id": v["id"],
+            "asset": v["video"], "yt_title": t["title"], "yt_description": t["description"],
+            "yt_tags": t["tags"], "status": "waiting", "url": None, "error": None, "tries": 0}
+
+
 def pick_video() -> dict | None:
     """Today's reel from the private videos repo, or None (never stops the drafts)."""
     if not videos.enabled():
@@ -530,7 +619,12 @@ def pick_video() -> dict | None:
         v["title"] = v["caption"].split("\n")[0][:200]
     if left <= 3:
         send_telegram(f"📹 Sirf {left} video aur bachi hain. Nayi reels upload kar dena.")
-    return {"draft": fix_name(v["caption"]), "angle": f"Reel: {v['id']}", "video_id": v["id"],
+    try:
+        yt = youtube_post(v)
+    except Exception as e:  # YouTube must never stop the LinkedIn drafts
+        log(f"YouTube draft skipped: {youtube.scrub(str(e))}")
+        yt = None
+    return {"_youtube": yt, "draft": fix_name(v["caption"]), "angle": f"Reel: {v['id']}", "video_id": v["id"],
             "asset": v["video"], "thumb": v.get("thumb"), "title": v.get("title", ""),
             "image": v.get("thumb_path"),
             "status": "waiting", "url": None, "error": None}
@@ -589,7 +683,10 @@ def cmd_draft(dry_run: bool) -> int:
     if not dry_run:
         video = pick_video()
         if video:
+            yt = video.pop("_youtube", None)
             posts["video"] = video
+            if yt:
+                posts["youtube"] = yt
 
     state = {"date": now().strftime("%Y-%m-%d"), "status": "pending",
              "created_at": now().isoformat(), "sources": data.get("sources", []), "posts": posts}
@@ -681,6 +778,15 @@ def handle_test_reply(test: dict, word: str) -> None:
 
 def handle_reply(state: dict, text: str) -> None:
     word = text.strip().upper().strip(".!")
+    if word in ("YT RETRY", "RETRY YT", "YOUTUBE RETRY"):
+        yt = state.get("posts", {}).get("youtube")
+        if yt and yt.get("status") == "failed" and state.get("date") == now().strftime("%Y-%m-%d"):
+            yt.update(status="waiting", tries=0, next_try=None, error=None)
+            save_state(state)
+            send_telegram("🔁 Theek hai, YouTube Short dobara try kar raha hoon.")
+        else:
+            send_telegram("Aaj koi failed YouTube post nahi hai.")
+        return
     test = load_test()
     if test.get("status") == "pending" and word in ("YES", "Y", "HAAN", "NO", "N", "NAHI"):
         handle_test_reply(test, word)
@@ -715,13 +821,22 @@ def post_due(state: dict, dry_run: bool) -> None:
         if post["status"] != "waiting" or not is_due(slot):
             continue
         label = SHORT[slot]
+        if slot == "youtube":
+            if post.get("next_try") and now().isoformat() < post["next_try"]:
+                continue
+            if dry_run:
+                log(f"[dry-run] Would post {label} to YouTube now: {post['yt_title']}")
+                continue
+            post_youtube(state, post)
+            save_state(state)
+            continue
         if dry_run:
             log(f"[dry-run] Would post {label} to LinkedIn now.")
             continue
         try:
             image = post.get("image")
             if slot == "video":
-                post["url"] = post_video(post)
+                post["url"] = post_video(post, state)
             elif post.get("document") and os.path.exists(post["document"]):
                 post["url"] = post_carousel(post)
             elif image and os.path.exists(image):
@@ -756,7 +871,56 @@ def post_carousel(post: dict) -> str:
         return linkedin.post_with_images(post["draft"], post["slides"], title)
 
 
-def post_video(post: dict) -> str:
+def cleanup_reel(state: dict) -> None:
+    """Delete today's reel from GitHub once LinkedIn AND YouTube (if planned) have it."""
+    posts = state.get("posts", {})
+    video, yt = posts.get("video"), posts.get("youtube")
+    if not video or video.get("status") != "posted" and not video.get("url"):
+        return
+    if yt and yt.get("status") != "posted":
+        return  # YouTube still needs the file (waiting, or failed and may be retried)
+    try:
+        videos.delete_posted(video)
+    except Exception as e:  # posting worked; cleanup can wait
+        log(f"Could not delete the posted reel from GitHub: {e}")
+
+
+def post_youtube(state: dict, post: dict) -> None:
+    """Upload today's reel as a YouTube Short. Retries a few times, then waits for 'YT RETRY'."""
+    path = os.path.join(DATA, "today_youtube.mp4")
+    try:
+        log(f"Downloading {post['asset']} for YouTube...")
+        videos.download(post["asset"], path)
+        log("Uploading the Short to YouTube...")
+        vid, privacy = youtube.upload_short(path, post["yt_title"], post["yt_description"], post.get("yt_tags", []))
+        post.update(status="posted", url=f"https://youtube.com/shorts/{vid}", yt_id=vid, privacy=privacy,
+                    posted_at=now().isoformat(), error=None)
+        note = ("" if privacy == "public" else
+                "\n\n🔒 Google ne ise PRIVATE rakha hai (API audit abhi baaki hai). YouTube Studio me Public kar do.")
+        send_telegram(f"🚀 YouTube Short upload ho gaya:\n{post['yt_title']}\n{post['url']}\nStatus: {privacy}{note}")
+        log(f"Posted youtube: {vid} ({privacy})")
+        cleanup_reel(state)
+    except Exception as e:
+        err = youtube.scrub(str(e))
+        post["tries"] = post.get("tries", 0) + 1
+        post["error"] = err
+        log(f"YouTube error (try {post['tries']}): {err}")
+        if post["tries"] < YT_TRIES:
+            post["next_try"] = (now() + timedelta(minutes=YT_RETRY_MINUTES)).isoformat()
+            send_telegram(f"⚠️ YouTube Short post nahi hua (try {post['tries']}/{YT_TRIES}).\n"
+                          f"{youtube.plain_reason(e)}\nDetail: {err[:300]}\n\n"
+                          f"{YT_RETRY_MINUTES} minute baad khud dobara try karunga.")
+        else:
+            post["status"] = "failed"
+            send_telegram(f"❌ YouTube Short {YT_TRIES} baar try karke bhi post nahi hua.\n"
+                          f"{youtube.plain_reason(e)}\nDetail: {err[:300]}\n\n"
+                          "Dobara try karna ho to reply karo: YT RETRY")
+    finally:
+        if os.path.exists(path):  # keep the video out of the Actions cache
+            os.remove(path)
+
+
+def post_video(post: dict, state: dict) -> str:
     path = os.path.join(DATA, "today_video.mp4")
     try:
         log(f"Downloading {post['asset']}...")
@@ -764,10 +928,8 @@ def post_video(post: dict) -> str:
         log("Uploading the video to LinkedIn (can take a few minutes)...")
         url = linkedin.post_with_video(post["draft"], path, post.get("title", ""))
         videos.mark_posted(post["video_id"])
-        try:
-            videos.delete_posted(post)
-        except Exception as e:  # posting worked; cleanup can wait
-            log(f"Could not delete the posted reel from GitHub: {e}")
+        post["url"] = url  # so cleanup_reel sees LinkedIn is done
+        cleanup_reel(state)
         return url
     finally:
         if os.path.exists(path):  # keep the video out of the Actions cache
@@ -792,6 +954,18 @@ def cmd_video_check() -> int:
     finally:
         if os.path.exists(path):
             os.remove(path)
+    return 0
+
+
+def cmd_youtube_check() -> int:
+    """Check the YouTube login and channel, and show a sample title/description. Posts nothing."""
+    ch = youtube.channel()
+    log(f"YouTube connected: {ch['title']} ({ch['handle']})")
+    items = videos.manifest()
+    if items:
+        t = write_youtube_text(items[0])
+        log(f"Sample for {items[0]['id']} (text: {t['source']}):\nTITLE: {t['title']}\n{t['description']}\nTAGS: {t['tags']}")
+    send_telegram(f"✅ GitHub agent YouTube se juda hai: {ch['title']} ({ch['handle']}). Kuch post nahi kiya.")
     return 0
 
 
@@ -879,7 +1053,7 @@ def cmd_auto() -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Sunny Choby LinkedIn agent")
-    parser.add_argument("command", nargs="?", default="auto", choices=["auto", "draft", "check", "watch", "token-test", "image-check", "video-check", "preview", "should-draft"])
+    parser.add_argument("command", nargs="?", default="auto", choices=["auto", "draft", "check", "watch", "token-test", "image-check", "video-check", "youtube-check", "preview", "should-draft"])
     parser.add_argument("--dry-run", action="store_true", help="print instead of sending / posting")
     args = parser.parse_args()
 
@@ -892,6 +1066,8 @@ def main() -> int:
             return cmd_image_check()
         if args.command == "video-check":
             return cmd_video_check()
+        if args.command == "youtube-check":
+            return cmd_youtube_check()
         if args.command == "preview":
             return cmd_preview()
         if args.command == "watch":

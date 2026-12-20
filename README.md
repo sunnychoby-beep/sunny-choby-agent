@@ -73,6 +73,20 @@ Telegram asks *"Token lag gaya, test karun?"*; a test post goes out only after y
 - New reels: the Mac job `com.sunnychoby.videosync` (every 30 min while the Mac is on) runs `sync.py` from the videos repo. It uploads any new reel from `Yt Sunny/Export` or `Dexon reels/Export` with its context; the agent writes the English caption on the day it is used.
 - After a reel is posted, the agent deletes it from the GitHub release (the file on the Mac stays). This needs `VIDEOS_TOKEN` with Contents: Read and write.
 
+## YouTube Shorts (same reel, 1 PM)
+- The daily reel also goes to the **Sunny Choby YouTube channel** as a Short, from the same original file.
+- 8:30 AM: the Telegram drafts include the YouTube title, description and tags (Hinglish, Roman script).
+  Sunny Choby reels: **no CTA**. Dexon reels: their own approved caption (CTA + music/photo credits).
+- Your one **YES** approves LinkedIn and YouTube together. Nothing goes to YouTube without it.
+- 1 PM: YouTube upload first, then LinkedIn. The reel is deleted from GitHub only after both are posted.
+- If YouTube fails, Telegram says why in plain words and the agent retries 3 times (every 15 min).
+  After that, reply **YT RETRY** to try again the same day.
+- Until Google's API audit approves the project, YouTube keeps API uploads **private**: open YouTube Studio
+  and make the Short public.
+- Secrets: `YT_CLIENT_ID`, `YT_CLIENT_SECRET`, `YT_REFRESH_TOKEN` (Google Cloud project `sunny-youtube-agent`,
+  token made on the Mac with `python3 tools/yt.py auth client_secret.json` in `Yt Sunny`).
+- Test without posting: run the workflow with `youtube-check`.
+
 ## Content rules
 - Simple English only on LinkedIn (Telegram messages to you stay in Hinglish).
 - The name is always **Sunny Choby** (C-H-O-B-Y); other spellings are corrected automatically.
