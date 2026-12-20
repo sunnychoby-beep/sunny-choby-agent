@@ -433,6 +433,44 @@ def format_question(data: dict) -> str:
     )
 
 
+def write_video_caption(v: dict) -> str:
+    """English LinkedIn caption for a reel the Mac uploaded without one."""
+    prompt = f"""Write a LinkedIn caption for a short vertical video (reel) on {PROFILE['name']}'s
+LinkedIn profile. {PROFILE['name']} (always spelled C-H-O-B-Y) is an export consultant who helps
+new Indian exporters get their first export order. The video is in Hindi; the caption must be
+in simple, clear English only (no Hindi or Hinglish words).
+
+Video type: {v.get('kind', 'lesson')} ("lesson" = advice from a coaching session,
+"testimonial" = a real client describing his own experience, "dexon" = a Dexon International
+explainer reel). What the video says (may be an automatic transcript with errors, or the
+original Hinglish Instagram caption):
+---
+{v.get('context', '')[:4000]}
+---
+Rules:
+- First line: a short hook, max 12 words.
+- Then 3-6 short lines with the real lesson. Only say what the video actually says. Do not
+  invent numbers, names, results or promises. If the transcript is unclear, stay general.
+- Testimonial: make clear it is the client's own experience; never promise the same result.
+- No offer of sheets, lists or DMs for comments. No mention of any paid program or workshop.
+- Then the line "(Video in Hindi)", then one simple question for comments, then 3-5 hashtags.
+- Under 900 characters. Reply with ONLY the caption text."""
+    cmd = [find_claude(), "-p", prompt, "--output-format", "json",
+           "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit", "WebSearch", "WebFetch",
+           "--no-session-persistence"]
+    env = os.environ.copy()
+    env.pop("ANTHROPIC_API_KEY", None)
+    env.pop("CLAUDECODE", None)
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=HERE, timeout=600)
+    result = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else {}
+    text = str(result.get("result", "")).strip()
+    if proc.returncode != 0 or result.get("is_error") or not text:
+        raise RuntimeError(f"Could not write the video caption: {(proc.stderr or text)[-500:]}")
+    if v.get("credits"):
+        text += "\n\n" + v["credits"]
+    return text[:2900]
+
+
 def pick_video() -> dict | None:
     """Today's reel from the private videos repo, or None (never stops the drafts)."""
     if not videos.enabled():
@@ -446,10 +484,19 @@ def pick_video() -> dict | None:
     if not v:
         send_telegram("📹 Saari videos post ho chuki hain. Nayi reels upload karo to roz video phir shuru ho jaayegi.")
         return None
+    if not v.get("caption"):
+        try:
+            v["caption"] = write_video_caption(v)
+        except Exception as e:
+            log(f"Video skipped: {e}")
+            send_telegram(f"⚠️ Aaj ki video ka caption nahi ban paaya (baaki drafts normal hain):\n{str(e)[:500]}")
+            return None
+        v["title"] = v["caption"].split("\n")[0][:200]
     if left <= 3:
         send_telegram(f"📹 Sirf {left} video aur bachi hain. Nayi reels upload kar dena.")
     return {"draft": fix_name(v["caption"]), "angle": f"Reel: {v['id']}", "video_id": v["id"],
-            "asset": v["video"], "title": v.get("title", ""), "image": v.get("thumb_path"),
+            "asset": v["video"], "thumb": v.get("thumb"), "title": v.get("title", ""),
+            "image": v.get("thumb_path"),
             "status": "waiting", "url": None, "error": None}
 
 
@@ -632,6 +679,10 @@ def post_video(post: dict) -> str:
         log("Uploading the video to LinkedIn (can take a few minutes)...")
         url = linkedin.post_with_video(post["draft"], path, post.get("title", ""))
         videos.mark_posted(post["video_id"])
+        try:
+            videos.delete_posted(post)
+        except Exception as e:  # posting worked; cleanup can wait
+            log(f"Could not delete the posted reel from GitHub: {e}")
         return url
     finally:
         if os.path.exists(path):  # keep the video out of the Actions cache
@@ -647,6 +698,10 @@ def cmd_video_check() -> int:
         log(f"Downloaded {items[0]['video']} ({os.path.getsize(path) // 1_000_000} MB) from the videos repo.")
         urn = linkedin.upload_video(path, linkedin.person_urn())
         log(f"LinkedIn video upload works: {urn} (not posted). {len(items)} videos in the list.")
+        new = [v for v in items if not v.get("caption")]
+        if new:
+            log(f"{len(new)} reels from the Mac still need a caption. Sample for {new[-1]['id']}:")
+            print(write_video_caption(new[-1]), flush=True)
     finally:
         if os.path.exists(path):
             os.remove(path)

@@ -63,6 +63,20 @@ def download(name: str, path: str, assets: dict | None = None) -> str:
     return path
 
 
+def delete_posted(video: dict) -> None:
+    """Remove a posted reel (and its thumbnail) from the release, so GitHub only keeps unposted ones."""
+    for name in (video.get("asset"), video.get("thumb")):
+        if not name:
+            continue
+        assets = _assets()
+        if name in assets:
+            r = requests.delete(f"https://api.github.com/repos/{VIDEO_REPO}/releases/assets/{assets[name]}",
+                                headers=_headers(), timeout=30)
+            if r.status_code not in (204, 404):
+                raise VideoError(f"Could not delete {name} from GitHub ({r.status_code}). "
+                                 "The VIDEOS_TOKEN needs Contents: Read and write.")
+
+
 def manifest(assets: dict | None = None) -> list[dict]:
     path = os.path.join(DATA, "videos_manifest.json")
     download("manifest.json", path, assets)
@@ -95,6 +109,7 @@ def next_video() -> tuple[dict | None, int]:
     if not todo:
         return None, 0
     v = dict(todo[0])
+    v["remaining"] = len(todo)
     if v.get("thumb") in assets:
         v["thumb_path"] = download(v["thumb"], os.path.join(DATA, "video_thumb.jpg"), assets)
     return v, len(todo) - 1

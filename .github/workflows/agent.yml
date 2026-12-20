@@ -59,7 +59,7 @@ jobs:
         id: need
         run: |
           mkdir -p drafts
-          if [ "${{ inputs.command }}" = "draft" ] || [ "${{ inputs.command }}" = "claude-check" ]; then echo "claude=true" >> "$GITHUB_OUTPUT"
+          if [ "${{ inputs.command }}" = "draft" ] || [ "${{ inputs.command }}" = "claude-check" ] || [ "${{ inputs.command }}" = "video-check" ]; then echo "claude=true" >> "$GITHUB_OUTPUT"
           else echo "claude=$(python agent.py should-draft)" >> "$GITHUB_OUTPUT"; fi
 
       - name: Install Claude Code
