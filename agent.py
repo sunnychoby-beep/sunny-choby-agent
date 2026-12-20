@@ -453,7 +453,7 @@ Rules:
   invent numbers, names, results or promises. If the transcript is unclear, stay general.
 - Testimonial: make clear it is the client's own experience; never promise the same result.
 - No offer of sheets, lists or DMs for comments. No mention of any paid program or workshop.
-- Then the line "(Video in Hindi)", then one simple question for comments, then 3-5 hashtags.
+- Then the line "(Video in Hindi)", then ONE simple question for comments (the only question in the caption), then 3-5 hashtags.
 - Under 900 characters. Reply with ONLY the caption text."""
     cmd = [find_claude(), "-p", prompt, "--output-format", "json",
            "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit", "WebSearch", "WebFetch",

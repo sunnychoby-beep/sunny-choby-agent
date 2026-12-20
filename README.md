@@ -70,6 +70,8 @@ Telegram asks *"Token lag gaya, test karun?"*; a test post goes out only after y
 - Secret `VIDEOS_TOKEN`: a fine-grained token with read-only **Contents** access to that repo only.
 - Posted reels are remembered in `drafts/videos_posted.json`. Telegram warns when 3 or fewer are left.
 - Test the setup without posting: run the workflow with `video-check`.
+- New reels: the Mac job `com.sunnychoby.videosync` (every 30 min while the Mac is on) runs `sync.py` from the videos repo. It uploads any new reel from `Yt Sunny/Export` or `Dexon reels/Export` with its context; the agent writes the English caption on the day it is used.
+- After a reel is posted, the agent deletes it from the GitHub release (the file on the Mac stays). This needs `VIDEOS_TOKEN` with Contents: Read and write.
 
 ## Content rules
 - Simple English only on LinkedIn (Telegram messages to you stay in Hinglish).
