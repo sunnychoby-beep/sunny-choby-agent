@@ -63,6 +63,11 @@ def download(name: str, path: str, assets: dict | None = None) -> str:
     return path
 
 
+def can_delete() -> bool:
+    r = requests.get(f"https://api.github.com/repos/{VIDEO_REPO}", headers=_headers(), timeout=30)
+    return r.ok and bool(r.json().get("permissions", {}).get("push"))
+
+
 def delete_posted(video: dict) -> None:
     """Remove a posted reel (and its thumbnail) from the release, so GitHub only keeps unposted ones."""
     for name in (video.get("asset"), video.get("thumb")):

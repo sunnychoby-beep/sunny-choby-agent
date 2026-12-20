@@ -698,6 +698,8 @@ def cmd_video_check() -> int:
         log(f"Downloaded {items[0]['video']} ({os.path.getsize(path) // 1_000_000} MB) from the videos repo.")
         urn = linkedin.upload_video(path, linkedin.person_urn())
         log(f"LinkedIn video upload works: {urn} (not posted). {len(items)} videos in the list.")
+        log("Token can delete posted reels from GitHub: "
+            + ("YES" if videos.can_delete() else "NO (needs Contents: Read and write)"))
         new = [v for v in items if not v.get("caption")]
         if new:
             log(f"{len(new)} reels from the Mac still need a caption. Sample for {new[-1]['id']}:")
