@@ -526,6 +526,10 @@ def youtube_text_fallback(v: dict) -> dict:
     parts = [x.strip() for x in spoken.split(" / ") if x.strip()]
     rows = [" ".join(parts[i:i + 3]) for i in range(0, min(len(parts), 15), 3)]
     desc = "\n".join(r[0].upper() + r[1:] for r in rows)
+    if not hook and not spoken and v.get("caption"):  # only the English LinkedIn caption is known
+        cap = [l for l in v["caption"].splitlines() if l.strip() and not l.startswith("(Video in Hindi)")]
+        return {"title": _cut(v.get("title") or cap[0]), "description": "\n".join(cap[:8]),
+                "tags": ["export business", "export from india", "new exporter", "export tips", "Sunny Choby"]}
     title = hook or re.sub(r"^Transcript \(automatic, may have errors\): ", "", lines[0])
     return {"title": _cut(title), "description": (desc + "\n\n" if desc else "") + "#Export #ExportBusiness #NewExporter",
             "tags": ["export business", "export from india", "new exporter", "export tips", "Sunny Choby"]}
@@ -534,8 +538,16 @@ def youtube_text_fallback(v: dict) -> dict:
 def write_youtube_text(v: dict) -> dict:
     """YouTube Short title, description and tags (Hinglish, Roman script).
     Dexon reels reuse their approved caption (CTA + credits). Sunny Choby reels: no CTA."""
-    kind, ctx = v.get("kind", "lesson"), v.get("context", "")
-    if kind == "dexon" and ctx and not ctx.startswith("Transcript"):
+    kind = v.get("kind") or ("dexon" if v.get("id", "").lower().startswith("dexon") else
+                             "testimonial" if "testimonial" in v.get("id", "") else "lesson")
+    ctx = v.get("context", "")
+    mac = v.get("yt") or {}
+    if mac.get("title") and mac.get("description"):  # written on the Mac from the reel's own words
+        return {"title": fix_name(mac["title"])[:95], "description": fix_name(mac["description"])[:4800],
+                "tags": [fix_name(t)[:30] for t in mac.get("tags", [])][:10], "source": "Mac (reel ki apni lines)"}
+    if not ctx and v.get("caption"):
+        ctx = "English LinkedIn caption of this reel (rewrite it in Hinglish, same facts only):\n" + v["caption"]
+    if kind == "dexon" and ctx and not ctx.startswith(("Transcript", "English LinkedIn")):
         first = next((l for l in ctx.splitlines() if l.strip()), v["id"])
         return {"title": fix_name(_cut(first)), "description": fix_name(ctx.strip()),
                 "tags": ["export business", "export from india", "new exporter", "Dexon International", "Sunny Choby"],
@@ -569,9 +581,9 @@ Reply with ONLY JSON: {{"title": "...", "description": "...", "tags": ["..."]}}"
         proc = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=HERE, timeout=600)
         result = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else {}
         text = str(result.get("result", ""))
-        data = json.loads(text[text.find("{"): text.rfind("}") + 1])
+        data = json.loads(text[text.find("{"): text.rfind("}") + 1]) if "{" in text else {}
         if proc.returncode != 0 or result.get("is_error") or not (data.get("title") and data.get("description")):
-            raise ValueError("empty")
+            raise ValueError(f"exit {proc.returncode}: {text[:200] or proc.stderr[-200:]}")
         data["source"] = "Claude"
     except Exception as e:
         log(f"YouTube text from Claude failed ({str(e)[:200]}); using the reel's own lines.")
@@ -963,7 +975,7 @@ def cmd_youtube_check() -> int:
     log(f"YouTube connected: {ch['title']} ({ch['handle']})")
     items = videos.manifest()
     if items:
-        t = write_youtube_text(items[0])
+        t = write_youtube_text(next((x for x in items if x.get("yt")), items[0]))
         log(f"Sample for {items[0]['id']} (text: {t['source']}):\nTITLE: {t['title']}\n{t['description']}\nTAGS: {t['tags']}")
     send_telegram(f"✅ GitHub agent YouTube se juda hai: {ch['title']} ({ch['handle']}). Kuch post nahi kiya.")
     return 0
