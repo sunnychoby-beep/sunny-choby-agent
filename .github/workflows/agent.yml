@@ -86,6 +86,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run agent.yml -R "$GITHUB_REPOSITORY" -f command=auto
 
+      - name: Keep preview files
+        if: inputs.command == 'preview'
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview
+          path: drafts/preview_*
+          retention-days: 3
+
       - name: Save state
         if: always() && inputs.command != 'image-check' && inputs.command != 'video-check' && inputs.command != 'preview' && inputs.command != 'claude-check'
         uses: actions/cache/save@v4
