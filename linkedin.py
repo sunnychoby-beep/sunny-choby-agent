@@ -113,6 +113,64 @@ def upload_image(path: str, author: str) -> str:
     return urn
 
 
+def upload_video(path: str, author: str) -> str:
+    """Upload an MP4 to LinkedIn in parts. Returns the video URN (urn:li:video:...)."""
+    size = os.path.getsize(path)
+    r = requests.post(f"{API}/rest/videos?action=initializeUpload",
+                      json={"initializeUploadRequest": {"owner": author, "fileSizeBytes": size,
+                                                        "uploadCaptions": False, "uploadThumbnail": False}},
+                      headers=_headers(), timeout=30)
+    if r.status_code in (401, 403):
+        raise LinkedInAuthError(f"LinkedIn refused the video upload ({r.status_code}): {r.text[:300]}")
+    if not r.ok:
+        raise LinkedInError(f"LinkedIn video upload failed: {r.status_code} {r.text[:300]}")
+    value = r.json()["value"]
+    urn, etags = value["video"], []
+    with open(path, "rb") as f:
+        for part in value["uploadInstructions"]:
+            f.seek(part["firstByte"])
+            chunk = f.read(part["lastByte"] - part["firstByte"] + 1)
+            for attempt in range(3):
+                try:
+                    up = requests.put(part["uploadUrl"], data=chunk,
+                                      headers={"Content-Type": "application/octet-stream"}, timeout=300)
+                    if up.ok:
+                        break
+                except requests.RequestException as e:
+                    up = None
+                    err = e
+                time.sleep(5)
+            if up is None or not up.ok:
+                raise LinkedInError(f"LinkedIn video part upload failed: "
+                                    f"{up.status_code if up is not None else err}")
+            etags.append(up.headers.get("ETag", "").strip('"'))
+    fin = requests.post(f"{API}/rest/videos?action=finalizeUpload",
+                        json={"finalizeUploadRequest": {"video": urn, "uploadToken": value.get("uploadToken", ""),
+                                                        "uploadedPartIds": etags}},
+                        headers=_headers(), timeout=60)
+    if not fin.ok:
+        raise LinkedInError(f"LinkedIn video finalize failed: {fin.status_code} {fin.text[:300]}")
+    # LinkedIn processes the video; wait until it is ready (usually under a few minutes).
+    for _ in range(60):
+        g = requests.get(f"{API}/rest/videos/{requests.utils.quote(urn, safe='')}",
+                         headers=_headers(False), timeout=30)
+        status = g.json().get("status") if g.ok else ""
+        if status == "AVAILABLE":
+            return urn
+        if status == "PROCESSING_FAILED":
+            raise LinkedInError(f"LinkedIn could not process the video: {g.text[:300]}")
+        time.sleep(10)
+    raise LinkedInError("LinkedIn is still processing the video after 10 minutes.")
+
+
+def post_with_video(text: str, video_path: str, title: str = "") -> str:
+    """Publish a post with one video. Returns the public URL of the post."""
+    author = person_urn()
+    video = upload_video(video_path, author)
+    return post_text(text, author=author,
+                     content={"media": {"id": video, "title": (title or "Sunny Choby")[:200]}})
+
+
 def post_with_image(text: str, image_path: str, alt_text: str = "") -> str:
     """Publish a post with one image. Returns the public URL of the post."""
     author = person_urn()

@@ -36,6 +36,7 @@ through a `CLAUDE_CODE_OAUTH_TOKEN` (made with `claude setup-token`). There is n
 | `.github/workflows/agent.yml` | GitHub Actions: 8:30 AM IST draft, then keeps checking Telegram until the day's posts are done |
 | `agent.py` | `auto` (default): draft at 8:30, read YES/NO, post on time. Also `draft`, `check`, `token-test` |
 | `linkedin.py` | Posts to LinkedIn (Posts API + image upload) |
+| `videos.py` | Picks the next reel from the private repo `sunny-choby-videos` (release `reels`) for the 1 PM video post |
 | `card.py` | Makes the Sunny Choby infographic card (1080x1350): grid, checklist or cost breakdown |
 | `.env.example` | Template for local testing only |
 
@@ -62,6 +63,13 @@ Repo → **Settings → Secrets and variables → Actions → New repository sec
 ### 3. Test
 Repo → **Actions → LinkedIn agent → Run workflow** → `token-test`.
 Telegram asks *"Token lag gaya, test karun?"*; a test post goes out only after your YES.
+
+## Daily video (1 PM)
+- The reels live in the **private** repo `sunnychoby-beep/sunny-choby-videos` as assets of the release `reels`, with `manifest.json` (order + English caption of each reel).
+- Each morning the next unposted reel is added to the Telegram drafts (a frame + caption). After YES it goes live at 1 PM.
+- Secret `VIDEOS_TOKEN`: a fine-grained token with read-only **Contents** access to that repo only.
+- Posted reels are remembered in `drafts/videos_posted.json`. Telegram warns when 3 or fewer are left.
+- Test the setup without posting: run the workflow with `video-check`.
 
 ## Content rules
 - Simple English only on LinkedIn (Telegram messages to you stay in Hinglish).

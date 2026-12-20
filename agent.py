@@ -36,6 +36,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 import linkedin
+import videos
 from card import make_card
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,12 +48,14 @@ IST = timezone(timedelta(hours=5, minutes=30))
 CLAUDE_TIMEOUT_SECONDS = 15 * 60
 
 # When each approved post goes live (IST, 24h clock).
-POST_TIMES = {"problem": (9, 0), "solution": (18, 0)}
+POST_TIMES = {"problem": (9, 0), "video": (13, 0), "solution": (18, 0)}
 # Drafts are made by the first run at or after DRAFT_TIME, and not after DRAFT_LAST.
 DRAFT_TIME, DRAFT_LAST = (8, 30), (18, 0)
 LABELS = {"problem": "POST 1 - 9 AM - PHOTO POST (PROBLEM)",
+          "video": "VIDEO - 1 PM - REEL",
           "solution": "POST 2 - 6 PM - ARTICLE (SOLUTION)"}
-SHORT = {"problem": "Post 1 (Photo post)", "solution": "Post 2 (Article)"}
+SHORT = {"problem": "Post 1 (Photo post)", "video": "Video (Reel)", "solution": "Post 2 (Article)"}
+TIME_TEXT = {"problem": "9:00 AM", "video": "1:00 PM", "solution": "6:00 PM"}
 MAX_CHARS = 2900  # LinkedIn allows 3000 characters per post
 
 # ---------------------------------------------------------------------------
@@ -410,18 +413,44 @@ def format_draft(slot: str, post: dict) -> str:
     )
 
 
+def slots(state: dict) -> list[str]:
+    """Today's post slots in posting order (the video slot only when a video was picked)."""
+    return [s for s in POST_TIMES if s in state.get("posts", {})]
+
+
 def format_question(data: dict) -> str:
     sources = "\n".join(
         f"{i}. {s.get('title', '')}\n   {s.get('url', '')}"
         for i, s in enumerate(data.get("sources", []), 1)
     )
+    names = slots(data)
+    times = "\n".join(f"{SHORT[s]} → {TIME_TEXT[s]}" for s in names)
     return (
-        "✅ Ye 2 draft ready hain, post kar dun?\n\n"
-        "Post 1 (Photo post) → 9:00 AM\n"
-        "Post 2 (Article) → 6:00 PM\n\n"
+        f"✅ Ye {len(names)} draft ready hain, post kar dun?\n\n"
+        f"{times}\n\n"
         f"Idea yahan se liya (copy nahi kiya):\n{sources}\n\n"
         "👉 Reply YES ya NO"
     )
+
+
+def pick_video() -> dict | None:
+    """Today's reel from the private videos repo, or None (never stops the drafts)."""
+    if not videos.enabled():
+        return None
+    try:
+        v, left = videos.next_video()
+    except Exception as e:
+        log(f"Video skipped: {e}")
+        send_telegram(f"⚠️ Aaj video nahi chun paaya (baaki drafts normal hain):\n{str(e)[:500]}")
+        return None
+    if not v:
+        send_telegram("📹 Saari videos post ho chuki hain. Nayi reels upload karo to roz video phir shuru ho jaayegi.")
+        return None
+    if left <= 3:
+        send_telegram(f"📹 Sirf {left} video aur bachi hain. Nayi reels upload kar dena.")
+    return {"draft": fix_name(v["caption"]), "angle": f"Reel: {v['id']}", "video_id": v["id"],
+            "asset": v["video"], "title": v.get("title", ""), "image": v.get("thumb_path"),
+            "status": "waiting", "url": None, "error": None}
 
 
 def cmd_draft(dry_run: bool) -> int:
@@ -440,6 +469,11 @@ def cmd_draft(dry_run: bool) -> int:
         posts[slot] = {"draft": draft, "angle": data[slot].get("angle", ""), "card": card,
                        "image": image, "status": "waiting", "url": None, "error": None}
 
+    if not dry_run:
+        video = pick_video()
+        if video:
+            posts["video"] = video
+
     state = {"date": now().strftime("%Y-%m-%d"), "status": "pending",
              "created_at": now().isoformat(), "sources": data.get("sources", []), "posts": posts}
 
@@ -454,11 +488,13 @@ def cmd_draft(dry_run: bool) -> int:
     read_replies()
     save_state(state)
     remember_topics(data)
-    for slot in ("problem", "solution"):
-        send_photo(posts[slot]["image"], f"🖼 {SHORT[slot]} ki photo")
+    for slot in slots(state):
+        if posts[slot].get("image") and os.path.exists(posts[slot]["image"]):
+            what = "video ka ek frame" if slot == "video" else "photo"
+            send_photo(posts[slot]["image"], f"🖼 {SHORT[slot]} ki {what}")
         send_telegram(format_draft(slot, posts[slot]))
     send_telegram(format_question(state))
-    log("2 drafts sent to Telegram. Waiting for YES / NO.")
+    log(f"{len(posts)} drafts sent to Telegram. Waiting for YES / NO.")
     return 0
 
 
@@ -543,19 +579,19 @@ def handle_reply(state: dict, text: str) -> None:
     if word in ("YES", "Y", "HAAN"):
         state["status"] = "approved"
         state["approved_at"] = now().isoformat()
-        p1 = "abhi jaa raha hai" if is_due("problem") else "9:00 AM pe jaayega"
-        p2 = "abhi jaa raha hai" if is_due("solution") else "6:00 PM pe jaayega"
-        send_telegram(f"👍 Approved!\nPost 1 (Photo post) {p1}.\nPost 2 (Article) {p2}.")
+        lines = [f"{SHORT[s]} " + ("abhi jaa raha hai." if is_due(s) else f"{TIME_TEXT[s]} pe jaayega.")
+                 for s in slots(state)]
+        send_telegram("👍 Approved!\n" + "\n".join(lines))
     else:
         state["status"] = "rejected"
-        send_telegram("❌ Theek hai, aaj ke dono drafts post nahi honge.")
+        send_telegram("❌ Theek hai, aaj ke drafts post nahi honge.")
     save_state(state)
 
 
 def post_due(state: dict, dry_run: bool) -> None:
     if state.get("status") != "approved" or state.get("date") != now().strftime("%Y-%m-%d"):
         return
-    for slot in ("problem", "solution"):
+    for slot in slots(state):
         post = state["posts"][slot]
         if post["status"] != "waiting" or not is_due(slot):
             continue
@@ -565,7 +601,9 @@ def post_due(state: dict, dry_run: bool) -> None:
             continue
         try:
             image = post.get("image")
-            if image and os.path.exists(image):
+            if slot == "video":
+                post["url"] = post_video(post)
+            elif image and os.path.exists(image):
                 post["url"] = linkedin.post_with_image(post["draft"], image,
                                                        post.get("card", {}).get("headline", ""))
             else:
@@ -584,6 +622,35 @@ def post_due(state: dict, dry_run: bool) -> None:
             send_telegram(f"⚠️ {label} post nahi hua:\n{e}")
             log(f"LinkedIn error: {e}")
         save_state(state)
+
+
+def post_video(post: dict) -> str:
+    path = os.path.join(DATA, "today_video.mp4")
+    try:
+        log(f"Downloading {post['asset']}...")
+        videos.download(post["asset"], path)
+        log("Uploading the video to LinkedIn (can take a few minutes)...")
+        url = linkedin.post_with_video(post["draft"], path, post.get("title", ""))
+        videos.mark_posted(post["video_id"])
+        return url
+    finally:
+        if os.path.exists(path):  # keep the video out of the Actions cache
+            os.remove(path)
+
+
+def cmd_video_check() -> int:
+    """Download the smallest reel and upload it to LinkedIn without posting (checks the setup)."""
+    items = sorted(videos.manifest(), key=lambda v: v.get("bytes", 0))
+    path = os.path.join(DATA, "video_check.mp4")
+    try:
+        videos.download(items[0]["video"], path)
+        log(f"Downloaded {items[0]['video']} ({os.path.getsize(path) // 1_000_000} MB) from the videos repo.")
+        urn = linkedin.upload_video(path, linkedin.person_urn())
+        log(f"LinkedIn video upload works: {urn} (not posted). {len(items)} videos in the list.")
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+    return 0
 
 
 def cmd_check(dry_run: bool) -> int:
@@ -670,7 +737,7 @@ def cmd_auto() -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Sunny Choby LinkedIn agent")
-    parser.add_argument("command", nargs="?", default="auto", choices=["auto", "draft", "check", "watch", "token-test", "image-check", "should-draft"])
+    parser.add_argument("command", nargs="?", default="auto", choices=["auto", "draft", "check", "watch", "token-test", "image-check", "video-check", "should-draft"])
     parser.add_argument("--dry-run", action="store_true", help="print instead of sending / posting")
     args = parser.parse_args()
 
@@ -681,6 +748,8 @@ def main() -> int:
             return 0
         if args.command == "image-check":
             return cmd_image_check()
+        if args.command == "video-check":
+            return cmd_video_check()
         if args.command == "watch":
             return cmd_watch()
         if args.command == "auto":
