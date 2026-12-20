@@ -38,6 +38,8 @@ import requests
 import linkedin
 import videos
 from card import make_card
+from carousel import make_carousel
+from journey import make_journey
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "drafts")
@@ -51,10 +53,10 @@ CLAUDE_TIMEOUT_SECONDS = 15 * 60
 POST_TIMES = {"problem": (9, 0), "video": (13, 0), "solution": (18, 0)}
 # Drafts are made by the first run at or after DRAFT_TIME, and not after DRAFT_LAST.
 DRAFT_TIME, DRAFT_LAST = (8, 30), (18, 0)
-LABELS = {"problem": "POST 1 - 9 AM - PHOTO POST (PROBLEM)",
+LABELS = {"problem": "POST 1 - 9 AM - TRADE JOURNEY PHOTO",
           "video": "VIDEO - 1 PM - REEL",
-          "solution": "POST 2 - 6 PM - ARTICLE (SOLUTION)"}
-SHORT = {"problem": "Post 1 (Photo post)", "video": "Video (Reel)", "solution": "Post 2 (Article)"}
+          "solution": "POST 2 - 6 PM - CAROUSEL"}
+SHORT = {"problem": "Post 1 (Trade journey photo)", "video": "Video (Reel)", "solution": "Post 2 (Carousel)"}
 TIME_TEXT = {"problem": "9:00 AM", "video": "1:00 PM", "solution": "6:00 PM"}
 MAX_CHARS = 2900  # LinkedIn allows 3000 characters per post
 
@@ -178,6 +180,15 @@ def send_photo(path: str, caption: str = "") -> None:
     r.raise_for_status()
 
 
+def send_document(path: str, caption: str = "") -> None:
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    with open(path, "rb") as f:
+        r = requests.post(f"https://api.telegram.org/bot{token}/sendDocument",
+                          data={"chat_id": os.environ["TELEGRAM_CHAT_ID"], "caption": caption[:1000]},
+                          files={"document": f}, timeout=120)
+    r.raise_for_status()
+
+
 def read_replies() -> list[str]:
     """New text messages from Sunny's chat since the last check."""
     offset = 0
@@ -222,9 +233,9 @@ def remember_topics(data: dict) -> None:
     except (OSError, ValueError):
         items = []
     today = now().strftime("%Y-%m-%d")
-    for slot in ("problem", "solution"):
-        card = data[slot].get("card") or {}
-        items.append({"date": today, "topic": card.get("headline") or data[slot].get("angle", "")})
+    j, c = data["problem"].get("journey") or {}, data["solution"].get("carousel") or {}
+    items.append({"date": today, "topic": "Trade journey: " + (j.get("title") or data["problem"].get("angle", ""))})
+    items.append({"date": today, "topic": "Carousel: " + (c.get("headline") or data["solution"].get("angle", ""))})
     cutoff = (now() - timedelta(days=TOPIC_MEMORY_DAYS)).strftime("%Y-%m-%d")
     with open(TOPICS_FILE, "w") as f:
         json.dump([t for t in items if t.get("date", "") >= cutoff], f, indent=1)
@@ -232,8 +243,8 @@ def remember_topics(data: dict) -> None:
 
 def program_rule(pitch: bool) -> str:
     if pitch:
-        return """TODAY IS PROGRAM DAY (once a week). POST 2 (the article) ends with a short, honest
-section about the program, after the full value. It must include these exact details:
+        return """TODAY IS PROGRAM DAY (once a week). The POST 2 caption ends with a short, honest
+section about the program, after the value. It must include these exact details:
 - 6-Month Hand-Hold
 - 2 Months Live Training + 4 Months Team Support
 - Only Live Workshops, No Recorded Videos
@@ -252,65 +263,90 @@ You are the content agent for {PROFILE['name']} ({PROFILE['linkedin']}).
 Business: {PROFILE['business']}.
 Program (only for the weekly program day): {PROFILE['program']}
 
-STEP 1 - RESEARCH
-Use web search to find the top 2 export-related LinkedIn posts (text, image, infographic or
-carousel posts) that are getting strong engagement recently (topics like starting an export business, first export order, finding
-buyers, IEC, documentation, pricing, payments, export mistakes). Prefer posts from the
-last 30 days and from linkedin.com. Pick the 2 best ones.
+STEP 1 - RESEARCH (use web search)
+a) For POST 1, pick ONE India export trade lane for today: a destination country (or a product
+   from India to a country) that is NOT in the recent topics list below. Find REAL, recent
+   figures from reliable sources (Ministry of Commerce / DGCI&S / TradeStat, PIB, Department of
+   Commerce annual report, UN Comtrade, the destination's official trade statistics, or a major
+   news report quoting them): India's export value to that country with its year, the top 3
+   products India exports there, the main Indian port of loading, the main destination port,
+   the usual sea route and the typical transit time. Never guess a number: if you cannot find a
+   figure, leave that field out.
+b) For POST 2, find which practical export topics get strong engagement on LinkedIn recently
+   (documents, Incoterms, payments, costing, finding buyers, mistakes, customs, freight...).
 
-STEP 2 - REPACKAGE INTO 2 DRAFTS (each one goes out with an image card)
-POST 1 (goes out at 9 AM): PHOTO POST about a PROBLEM, mistake or hidden cost new exporters
-face. Hook with a number or surprise, show the breakdown, give the fix in one line.
-The infographic carries most of the detail, so the text stays short: 80-180 words.
+STEP 2 - WRITE 2 POSTS
+POST 1 (9 AM): TRADE JOURNEY PHOTO POST. An illustrated infographic (we draw it in code from
+the "journey" data) of goods moving India -> the country: seller warehouse and truck, the
+ship, the buyer truck and warehouse, with an Incoterm at each stage. The text (80-180 words)
+explains the lane simply: the value and what it means, the top products and why, one
+practical tip for a new exporter targeting this market (e.g. which Incoterm to quote,
+a document or certification buyers there ask for), and the source of the numbers.
 
-POST 2 (goes out at 6 PM): ARTICLE-STYLE long post that SOLVES something step by step
-(a process, a checklist, how to compare options). First line is a clear title. Short intro,
-then 5-7 numbered points with 1-2 lines each, a "Golden rule" line, and a short ending.
-Length: 1,500-2,600 characters in total (hard limit: LinkedIn allows 3,000).
+POST 2 (6 PM): CAROUSEL (a swipeable PDF of slides we draw from the "carousel" data) that
+teaches ONE practical topic step by step. 4-6 point slides. The post text (caption) is
+400-1,200 characters: a hook line, 2-4 short lines on what the carousel covers, and
+"Swipe through" plus a question.
 
-The two posts must be about DIFFERENT topics and must not repeat a recent topic:
+Recent topics (do not repeat):
 {avoid_text}
 
 {program_rule(pitch)}
 
-IMAGE CARD for each post: a data-dense export INFOGRAPHIC that teaches on its own, even
-without the text (we design it ourselves; never copy anyone's image). Choose the template
-that fits the content best:
-- "grid": 3-6 numbered boxes (mistakes, tips, comparisons). Each item: "title" (2-5 words),
-  "text" (max 14 words), "note" (max 6 words: the consequence or the fix).
-- "checklist": 6-12 ticked items (documents, steps to check). Each item: "title" (1-4
-  words), "text" (max 7 words).
-- "breakdown": 3-8 cost or share items shown as bars. Each item: "title" (1-3 words),
-  "text" (max 4 words), "amount" (a plain number used for the bar), "value" (display, e.g. "$80").
-  Add "total" (e.g. "Total: $850 (+70%)").
-Also give: "series" (e.g. "Export Costing Series", 2-4 words), "headline" (max 9 words, with
-a number or a surprise), "highlight" (1-2 words from the headline shown in orange),
-"subtitle" (max 10 words), "takeaway" (max 18 words, the one rule to remember) and "cta"
-(max 4 words, e.g. "Save this post").
-
 NAME: the name is always spelled exactly "Sunny Choby" (C-H-O-B-Y). Never "Chaubey",
 "Choubey", "Chobey" or any other spelling.
-
-The 2 posts must not repeat the same hook or the same example.
 
 {STYLE}
 {HONESTY}
 
-Write both drafts entirely in simple English.
+Write everything in simple English. Emoji fields must be ONE single emoji character
+(no flags, no combined emoji).
 
 STEP 3 - OUTPUT
 Do not create or edit any files. Reply with ONLY one JSON object, no other text, in this shape:
 {{
   "sources": [
-    {{"title": "short description of source post 1", "url": "https://..."}},
-    {{"title": "short description of source post 2", "url": "https://..."}}
+    {{"title": "where the trade figures come from", "url": "https://..."}},
+    {{"title": "a source or popular post for the carousel topic", "url": "https://..."}}
   ],
-  "problem": {{"angle": "one line: idea taken and how you changed it", "draft": "full post text",
-              "card": {{"template": "grid|checklist|breakdown", "series": "...", "headline": "...",
-                        "highlight": "...", "subtitle": "...", "items": [{{"title": "...", "text": "...", "note": "..."}}],
-                        "takeaway": "...", "cta": "..."}}}},
-  "solution": {{"angle": "one line: idea taken and how you changed it", "draft": "full article text",
-               "card": {{ ...same shape as above... }}}}
+  "problem": {{
+    "angle": "one line: the lane chosen and why",
+    "draft": "full post text",
+    "journey": {{
+      "title": "India → <Country> Trade Journey" (or "India → <Country>: <Product> Journey"),
+      "subtitle": "max 8 words, e.g. Trade route • Key products • Incoterms • Value",
+      "origin": {{"country": "India", "code": "in", "place": "max 5 words, e.g. Textile hub, Tiruppur",
+                  "port": "Indian port of loading"}},
+      "dest": {{"country": "...", "code": "2-letter ISO code, lowercase", "place": "max 5 words",
+                "port": "destination port"}},
+      "route": "max 7 words, e.g. Arabian Sea → Suez Canal → Mediterranean",
+      "transit": "e.g. ~18-25 days",
+      "products": [{{"name": "1-2 words", "detail": "max 5 words", "emoji": "💊"}}, ... exactly 3],
+      "value": "e.g. USD 22.7 Billion",
+      "value_note": "max 12 words: what the value is and the year, e.g. India's exports to the Netherlands, FY 2024-25",
+      "incoterms": [{{"code": "EXW|FCA|FAS", "meaning": "max 7 words"}},
+                    {{"code": "FOB|CFR|CIF", "meaning": "max 7 words"}},
+                    {{"code": "DAP|DPU|DDP|CIP", "meaning": "max 7 words"}}],
+      "terms": [{{"code": "B/L", "meaning": "max 4 words", "emoji": "📄"}}, ... exactly 5 export terms useful for this lane],
+      "source": "short source name, e.g. Ministry of Commerce, FY 2024-25"
+    }}
+  }},
+  "solution": {{
+    "angle": "one line: the topic and why it matters",
+    "draft": "the carousel caption",
+    "carousel": {{
+      "series": "2-4 words, e.g. Export Payments Series",
+      "headline": "max 9 words with a number or a surprise",
+      "highlight": "1-2 words from the headline shown in orange",
+      "subtitle": "max 14 words",
+      "emoji": "one emoji for the cover",
+      "points": [{{"title": "max 6 words", "emoji": "one emoji", "text": "max 25 words",
+                  "bullets": ["max 7 words", "..."] (0-3), "example": "optional, max 22 words"}}, ... 4-6 points],
+      "summary_title": "max 5 words, e.g. Payment safety checklist",
+      "takeaway": "max 18 words: the one rule to remember",
+      "question": "max 10 words, a question for the comments"
+    }}
+  }}
 }}
 """
 
@@ -500,6 +536,30 @@ def pick_video() -> dict | None:
             "status": "waiting", "url": None, "error": None}
 
 
+def cmd_preview() -> int:
+    """Make today's drafts with the real research and send them to Telegram as a PREVIEW.
+    Nothing is saved for approval and nothing is posted. Also checks that LinkedIn accepts the PDF."""
+    data = research_and_draft()
+    send_telegram("👀 PREVIEW: naye format ke drafts. Ye post NAHI honge, sirf dekhne ke liye.")
+    for slot in ("problem", "solution"):
+        base = os.path.join(DATA, f"preview_{slot}")
+        draft = fix_name(data[slot]["draft"])
+        if slot == "problem" and data[slot].get("journey"):
+            send_photo(make_journey(fix_card(data[slot]["journey"]), base + ".png"), f"🖼 {SHORT[slot]}")
+        elif slot == "solution" and data[slot].get("carousel"):
+            pdf, _ = make_carousel(fix_card(data[slot]["carousel"]), base)
+            send_document(pdf, f"📑 {SHORT[slot]}: saari slides (PDF)")
+            try:
+                urn = linkedin.upload_document(pdf, linkedin.person_urn())
+                log(f"LinkedIn accepts the PDF carousel: {urn} (not posted)")
+            except Exception as e:
+                log(f"LinkedIn PDF upload failed, the slides would go as images: {e}")
+        send_telegram(format_draft(slot, {"draft": draft, "angle": data[slot].get("angle", "")}))
+    srcs = "\n".join(f"- {x.get('title', '')}: {x.get('url', '')}" for x in data.get("sources", []))
+    send_telegram(f"Sources:\n{srcs}\n\n(Ye preview tha. Asli drafts kal 8:30 baje aayenge.)")
+    return 0
+
+
 def cmd_draft(dry_run: bool) -> int:
     log("Drafting 2 posts with Claude Code...")
     data = research_and_draft()
@@ -510,11 +570,21 @@ def cmd_draft(dry_run: bool) -> int:
         if pitch and slot == "solution":
             draft = ensure_program_lines(draft)
         draft = fit_length(draft, pitch and slot == "solution")
-        card = fix_card(data[slot].get("card"))
-        image = os.path.join(DATA, f"{now():%Y-%m-%d}_{slot}.png")
-        make_card(card, image)
-        posts[slot] = {"draft": draft, "angle": data[slot].get("angle", ""), "card": card,
-                       "image": image, "status": "waiting", "url": None, "error": None}
+        posts[slot] = {"draft": draft, "angle": data[slot].get("angle", ""),
+                       "status": "waiting", "url": None, "error": None}
+        base = os.path.join(DATA, f"{now():%Y-%m-%d}_{slot}")
+        if slot == "problem" and data[slot].get("journey"):
+            journey = fix_card(data[slot]["journey"])
+            posts[slot].update(card={"headline": journey.get("title", "")},
+                               image=make_journey(journey, base + ".png"))
+        elif slot == "solution" and data[slot].get("carousel"):
+            car = fix_card(data[slot]["carousel"])
+            pdf, pngs = make_carousel(car, base)
+            posts[slot].update(card={"headline": car.get("headline", "")}, document=pdf,
+                               slides=pngs, image=pngs[0])
+        else:  # fallback: the simple infographic card
+            card = fix_card(data[slot].get("card") or {"headline": draft.split("\n")[0]})
+            posts[slot].update(card=card, image=make_card(card, base + ".png"))
 
     if not dry_run:
         video = pick_video()
@@ -536,7 +606,9 @@ def cmd_draft(dry_run: bool) -> int:
     save_state(state)
     remember_topics(data)
     for slot in slots(state):
-        if posts[slot].get("image") and os.path.exists(posts[slot]["image"]):
+        if posts[slot].get("document"):
+            send_document(posts[slot]["document"], f"📑 {SHORT[slot]}: saari slides (PDF)")
+        elif posts[slot].get("image") and os.path.exists(posts[slot]["image"]):
             what = "video ka ek frame" if slot == "video" else "photo"
             send_photo(posts[slot]["image"], f"🖼 {SHORT[slot]} ki {what}")
         send_telegram(format_draft(slot, posts[slot]))
@@ -650,6 +722,8 @@ def post_due(state: dict, dry_run: bool) -> None:
             image = post.get("image")
             if slot == "video":
                 post["url"] = post_video(post)
+            elif post.get("document") and os.path.exists(post["document"]):
+                post["url"] = post_carousel(post)
             elif image and os.path.exists(image):
                 post["url"] = linkedin.post_with_image(post["draft"], image,
                                                        post.get("card", {}).get("headline", ""))
@@ -669,6 +743,17 @@ def post_due(state: dict, dry_run: bool) -> None:
             send_telegram(f"⚠️ {label} post nahi hua:\n{e}")
             log(f"LinkedIn error: {e}")
         save_state(state)
+
+
+def post_carousel(post: dict) -> str:
+    title = post.get("card", {}).get("headline", "")
+    try:
+        return linkedin.post_with_document(post["draft"], post["document"], title)
+    except linkedin.LinkedInAuthError:
+        raise
+    except Exception as e:  # PDF posts not allowed / failed: post the slides as images
+        log(f"PDF carousel failed ({e}); posting the slides as images instead.")
+        return linkedin.post_with_images(post["draft"], post["slides"], title)
 
 
 def post_video(post: dict) -> str:
@@ -794,7 +879,7 @@ def cmd_auto() -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Sunny Choby LinkedIn agent")
-    parser.add_argument("command", nargs="?", default="auto", choices=["auto", "draft", "check", "watch", "token-test", "image-check", "video-check", "should-draft"])
+    parser.add_argument("command", nargs="?", default="auto", choices=["auto", "draft", "check", "watch", "token-test", "image-check", "video-check", "preview", "should-draft"])
     parser.add_argument("--dry-run", action="store_true", help="print instead of sending / posting")
     args = parser.parse_args()
 
@@ -807,6 +892,8 @@ def main() -> int:
             return cmd_image_check()
         if args.command == "video-check":
             return cmd_video_check()
+        if args.command == "preview":
+            return cmd_preview()
         if args.command == "watch":
             return cmd_watch()
         if args.command == "auto":

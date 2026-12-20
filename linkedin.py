@@ -171,6 +171,47 @@ def post_with_video(text: str, video_path: str, title: str = "") -> str:
                      content={"media": {"id": video, "title": (title or "Sunny Choby")[:200]}})
 
 
+def upload_document(path: str, author: str) -> str:
+    """Upload a PDF to LinkedIn (shown as a swipeable carousel). Returns urn:li:document:..."""
+    r = requests.post(f"{API}/rest/documents?action=initializeUpload",
+                      json={"initializeUploadRequest": {"owner": author}}, headers=_headers(), timeout=30)
+    if r.status_code in (401, 403):
+        raise LinkedInAuthError(f"LinkedIn refused the document upload ({r.status_code}): {r.text[:300]}")
+    if not r.ok:
+        raise LinkedInError(f"LinkedIn document upload failed: {r.status_code} {r.text[:300]}")
+    value = r.json()["value"]
+    with open(path, "rb") as f:
+        up = requests.put(value["uploadUrl"], data=f.read(),
+                          headers={"Authorization": f"Bearer {_token()}"}, timeout=300)
+    if not up.ok:
+        raise LinkedInError(f"LinkedIn document upload failed: {up.status_code} {up.text[:300]}")
+    urn = value["document"]
+    for _ in range(30):
+        g = requests.get(f"{API}/rest/documents/{requests.utils.quote(urn, safe='')}",
+                         headers=_headers(False), timeout=30)
+        status = g.json().get("status") if g.ok else ""
+        if status == "AVAILABLE":
+            return urn
+        if status == "PROCESSING_FAILED":
+            raise LinkedInError(f"LinkedIn could not process the document: {g.text[:300]}")
+        time.sleep(5)
+    return urn
+
+
+def post_with_document(text: str, pdf_path: str, title: str) -> str:
+    """Publish a PDF carousel post. Returns the public URL of the post."""
+    author = person_urn()
+    doc = upload_document(pdf_path, author)
+    return post_text(text, author=author, content={"media": {"id": doc, "title": (title or "Sunny Choby")[:200]}})
+
+
+def post_with_images(text: str, image_paths: list[str], alt_text: str = "") -> str:
+    """Publish a multi-image post (2-20 images). Returns the public URL of the post."""
+    author = person_urn()
+    images = [{"id": upload_image(p, author), "altText": (alt_text or "Sunny Choby")[:400]} for p in image_paths[:20]]
+    return post_text(text, author=author, content={"multiImage": {"images": images}})
+
+
 def post_with_image(text: str, image_path: str, alt_text: str = "") -> str:
     """Publish a post with one image. Returns the public URL of the post."""
     author = person_urn()
