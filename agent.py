@@ -364,21 +364,21 @@ def find_claude() -> str:
     raise RuntimeError("Claude Code not found. Install it and log in with `claude` then /login.")
 
 
-def research_and_draft() -> dict:
-    cmd = [
-        find_claude(), "-p", build_prompt(now().strftime("%d %B %Y"), is_pitch_day(), recent_topics()),
-        "--output-format", "json",
-        "--allowedTools", "WebSearch", "WebFetch",
-        "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit",
-        "--no-session-persistence",
-    ]
+def ask_claude(prompt: str, web: bool) -> str:
+    """One headless Claude Code call on the subscription. Returns the reply text."""
+    tools = ["WebSearch", "WebFetch"]
+    cmd = [find_claude(), "-p", prompt, "--output-format", "json"]
+    if web:
+        cmd += ["--allowedTools", *tools]
+    cmd += ["--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit", *([] if web else tools),
+            "--no-session-persistence"]
     env = os.environ.copy()
     # Use the subscription login, never an API key, even if one is set in the shell.
     env.pop("ANTHROPIC_API_KEY", None)
     env.pop("CLAUDECODE", None)
 
     proc = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=HERE,
-                          timeout=CLAUDE_TIMEOUT_SECONDS)
+                          stdin=subprocess.DEVNULL, timeout=CLAUDE_TIMEOUT_SECONDS)
     if proc.returncode != 0:
         raise RuntimeError(f"Claude Code failed (exit {proc.returncode}):\n{proc.stderr[-1500:] or proc.stdout[-1500:]}")
     try:
@@ -387,17 +387,44 @@ def research_and_draft() -> dict:
         raise RuntimeError(f"Unexpected Claude Code output:\n{proc.stdout[-1500:]}")
     if result.get("is_error"):
         raise RuntimeError(f"Claude Code reported an error: {str(result.get('result', ''))[:1500]}")
-    return parse_json(result.get("result", ""))
+    return result.get("result", "")
+
+
+def repair_json(text: str, error: Exception) -> dict:
+    """Ask Claude to fix only the JSON syntax of a reply (no new research, same content)."""
+    return parse_json(ask_claude(
+        "The text below should be ONE valid JSON object with the top-level keys \"sources\", "
+        "\"problem\" and \"solution\", but it does not parse "
+        f"({error}). Fix only the JSON syntax (brackets, commas, quotes, nesting). Keep every "
+        "value word for word. Do not add missing content. Reply with ONLY the JSON object.\n\n" + text, web=False))
+
+
+def research_and_draft() -> dict:
+    """Research + drafts. A broken JSON reply is repaired; if that fails, one full new try."""
+    for attempt in (1, 2):
+        text = ask_claude(build_prompt(now().strftime("%d %B %Y"), is_pitch_day(), recent_topics()), web=True)
+        try:
+            return parse_json(text)
+        except ValueError as e:  # includes json.JSONDecodeError
+            log(f"Claude's reply was not usable ({e}). Repairing it...")
+            try:
+                return repair_json(text, e)
+            except Exception as e2:
+                if attempt == 2:
+                    raise RuntimeError(f"Claude's reply could not be read, even after a second try: {e2}")
+                log("Repair failed. Drafting once more...")
+    raise AssertionError("unreachable")
 
 
 def parse_json(text: str) -> dict:
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end == -1:
-        raise ValueError(f"No JSON found in Claude's reply:\n{text[:500]}")
-    data = json.loads(text[start : end + 1])
+    """The first complete JSON object in the reply; any text around it is ignored."""
+    start = text.find("{")
+    if start == -1:
+        raise ValueError("no JSON in the reply")
+    data, _ = json.JSONDecoder().raw_decode(text[start:])
     for slot in ("problem", "solution"):
-        if not data.get(slot, {}).get("draft"):
-            raise ValueError(f"Claude's reply has no '{slot}' draft.")
+        if not isinstance(data.get(slot), dict) or not data[slot].get("draft"):
+            raise ValueError(f"the reply has no '{slot}' draft")
     return data
 
 
